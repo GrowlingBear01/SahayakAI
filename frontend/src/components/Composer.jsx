@@ -1,4 +1,4 @@
-import { copy, t } from "../utils/messages.js";
+import { copy, resolvedLang, t } from "../utils/messages.js";
 
 export default function Composer({
   language,
@@ -9,45 +9,81 @@ export default function Composer({
   onSuggestion,
   flow,
   webPhase,
+  needsInfo,
 }) {
-  const placeholder =
-    flow === "web"
-      ? webPhase === "question"
-        ? "websiteQuestionPlaceholder"
-        : "siteNamePlaceholder"
-      : "typedPlaceholder";
+  const hi = resolvedLang(language) === "hi";
+  let placeholderKey = "typedPlaceholder";
+  if (flow === "web") {
+    placeholderKey =
+      webPhase === "question" ? "websiteQuestionPlaceholder" : "siteNamePlaceholder";
+  }
+
+  const handleSubmit = (event) => {
+    event.preventDefault();
+    if (!value.trim() || disabled) return;
+    onSubmit(value);
+  };
+
+  const handleKeyDown = (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      if (value.trim() && !disabled) onSubmit(value);
+    }
+  };
+
   return (
-    <form
-      className="composer"
-      onSubmit={(event) => {
-        event.preventDefault();
-        onSubmit(value);
-      }}
-    >
-      <div className="composer-row">
-        <input
+    <div>
+      <form className="composer-form" onSubmit={handleSubmit}>
+        <label htmlFor="sahayak-composer" className="sr-only">
+          {t(placeholderKey, language)}
+        </label>
+        <textarea
+          id="sahayak-composer"
+          className="composer-textarea"
           value={value}
           onChange={(event) => onChange(event.target.value)}
-          placeholder={t(placeholder, language)}
-          aria-label={t(placeholder, language)}
+          onKeyDown={handleKeyDown}
+          placeholder={
+            needsInfo
+              ? hi
+                ? "माँगी गई जानकारी यहाँ लिखें…"
+                : "Reply with the requested details…"
+              : t(placeholderKey, language)
+          }
           disabled={disabled}
+          rows={3}
         />
-        <button className="primary" type="submit" disabled={disabled || !value.trim()}>
-          {t("send", language)}
-        </button>
-      </div>
-      <div className="suggestions">
-        {copy.suggestions.map((item) => (
+
+        <div className="composer-footer">
+          <span className="composer-hint">
+            {hi
+              ? "भेजने के लिए Enter · नई पंक्ति के लिए Shift+Enter"
+              : "Press Enter to send · Shift+Enter for newline"}
+          </span>
           <button
-            key={item.id}
-            type="button"
-            onClick={() => onSuggestion(item)}
-            disabled={disabled}
+            type="submit"
+            className="btn btn-primary"
+            disabled={disabled || !value.trim()}
           >
-            {item.text[language === "hi" ? "hi" : "en"]}
+            {t("send", language)}
           </button>
-        ))}
-      </div>
-    </form>
+        </div>
+      </form>
+
+      {!needsInfo ? (
+        <div className="chip-row" aria-label="Quick suggestions">
+          {copy.suggestions.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="chip"
+              onClick={() => onSuggestion(item)}
+            >
+              {hi ? item.text.hi : item.text.en}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
   );
 }

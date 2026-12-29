@@ -6,11 +6,11 @@ export const copy = {
   },
   welcome: {
     en: "I can help you explore official information or fill a clearly labelled demo form. I will never submit anything without your approval.",
-    hi: "मैं आधिकारिक जानकारी खोजने या साफ़ तौर पर डेमो फ़ॉर्म भरने में मदद कर सकता हूँ। आपकी अनुमति के बिना मैं कुछ जमा नहीं करूँगा।",
+    hi: "मैं आधिकारिक जानकारी खोजने या साफ़ तौर पर डेमो फ़ॉर्म भरने में मदद कर सकती हूँ। आपकी अनुमति के बिना मैं कुछ जमा नहीं करूँगी।",
   },
-  listening: { en: "Listening…", hi: "सुन रहा हूँ…" },
-  processing: { en: "Thinking…", hi: "समझ रहा हूँ…" },
-  speaking: { en: "Speaking…", hi: "बोल रहा हूँ…" },
+  listening: { en: "Listening…", hi: "सुन रही हूँ…" },
+  processing: { en: "Thinking…", hi: "समझ रही हूँ…" },
+  speaking: { en: "Speaking…", hi: "बोल रही हूँ…" },
   working: { en: "Working in a cloud browser…", hi: "क्लाउड ब्राउज़र में काम चल रहा है…" },
   idle: { en: "Ready when you are", hi: "जब आप तैयार हों" },
   typedPlaceholder: {

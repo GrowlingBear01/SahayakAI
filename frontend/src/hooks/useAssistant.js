@@ -12,6 +12,27 @@ import { isVoiceSendCommand } from "../utils/voice.js";
 import { useTaskEvents } from "./useTaskEvents.js";
 import { useVoice } from "./useVoice.js";
 
+const PREFS_KEY = "sahayakai.prefs.v1";
+
+function loadPrefs() {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(PREFS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePrefs(prefs) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    /* ignore storage quota / privacy mode errors */
+  }
+}
+
 function extractStreamingUrl(data) {
   const candidate = data?.streaming_url || data?.live_url || data?.browser_url;
   return isHttpUrl(candidate) ? candidate : null;
@@ -45,13 +66,49 @@ function resultFromEvent(event) {
   };
 }
 
+function resultFromSnapshot(snapshot) {
+  if (!snapshot || !TERMINAL_STATES.has(snapshot.state)) return null;
+  const selectedSite = (snapshot.web_candidates || []).find(
+    (c) => c.url === snapshot.selected_site_url,
+  );
+  return {
+    state: snapshot.state,
+    evidence: snapshot.evidence || null,
+    summary_en: snapshot.error || snapshot.state,
+    summary_hi: snapshot.error_hi || snapshot.error || snapshot.state,
+    reason: snapshot.reason || null,
+    needs_human_kind: snapshot.needs_human_kind || null,
+    human_action_url: snapshot.human_action_url || null,
+    flow_id: snapshot.flow_id || null,
+    schemes: Array.isArray(snapshot.schemes) ? snapshot.schemes : [],
+    web_answer: snapshot.web_answer || null,
+    web_sources: Array.isArray(snapshot.web_sources) ? snapshot.web_sources : [],
+    selected_site: selectedSite || null,
+    offer_demo:
+      snapshot.flow_id === "myscheme_discovery" &&
+      ["could_not_finish", "outcome_unknown"].includes(snapshot.state),
+  };
+}
+
 export function useAssistant() {
-  const [language, setLanguage] = useState("en");
-  const [flow, setFlow] = useState("demo");
+  const initialPrefs = useMemo(() => loadPrefs(), []);
+  const [language, setLanguage] = useState(
+    ["en", "hi", "auto"].includes(initialPrefs.language) ? initialPrefs.language : "en",
+  );
+  const [flow, setFlow] = useState(
+    ["auto", "demo", "discovery", "web"].includes(initialPrefs.flow)
+      ? initialPrefs.flow
+      : "demo",
+  );
+  const [autoSpeak, setAutoSpeak] = useState(
+    typeof initialPrefs.autoSpeak === "boolean" ? initialPrefs.autoSpeak : true,
+  );
+
   const [typed, setTyped] = useState("");
   const [transcript, setTranscript] = useState("");
   const [userUtterance, setUserUtterance] = useState("");
   const [assistantText, setAssistantText] = useState("");
+  const [messages, setMessages] = useState([]);
   const [taskId, setTaskId] = useState(null);
   const [task, setTask] = useState(null);
   const [taskState, setTaskState] = useState(null);
@@ -63,13 +120,16 @@ export function useAssistant() {
   const [busy, setBusy] = useState(false);
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [connection, setConnection] = useState("checking");
+  const [runtimeStatus, setRuntimeStatus] = useState(null);
   const [toast, setToast] = useState(null);
   const [health, setHealth] = useState(null);
   const [flows, setFlows] = useState([]);
+  const [history, setHistory] = useState([]);
   const [flowMismatch, setFlowMismatch] = useState(false);
   const [voiceError, setVoiceError] = useState(null);
   const [voiceDraftPending, setVoiceDraftPending] = useState(false);
   const [lastEvent, setLastEvent] = useState(null);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
 
   const spokenKeys = useRef(new Set());
   const inFlight = useRef(false);
@@ -83,68 +143,136 @@ export function useAssistant() {
   const startTaskRef = useRef(async () => {});
   const flowRef = useRef(flow);
   const languageRef = useRef(language);
+  const autoSpeakRef = useRef(autoSpeak);
   const speakRef = useRef(() => {});
   const stopTaskRef = useRef(async () => {});
+  const lastMessageRef = useRef("");
 
   taskIdRef.current = taskId;
   taskStateRef.current = taskState;
   typedRef.current = typed;
   flowRef.current = flow;
   languageRef.current = language;
+  autoSpeakRef.current = autoSpeak;
 
-  const applyEvent = useCallback((event) => {
-    if (!event || (taskIdRef.current && event.task_id && event.task_id !== taskIdRef.current)) {
-      return;
-    }
-    const lang = languageRef.current;
-    setLastEvent(event);
-    setTaskState(event.state);
-    setConnection("live");
-    const text = eventMessage(event, lang);
-    setAssistantText(text);
+  useEffect(() => {
+    savePrefs({ language, flow, autoSpeak });
+  }, [language, flow, autoSpeak]);
 
-    const url = extractStreamingUrl(event.data);
-    if (url) setStreamingUrl(url);
-    if (typeof event.data?.action === "string" && event.data.action.trim()) {
-      setLiveBrowserAction(event.data.action.trim());
-    }
+  // Track elapsed time for active tasks
+  useEffect(() => {
+    const running =
+      taskState === "planning" || taskState === "working" || taskState === "submitting";
+    if (!running) return undefined;
+    const started = Date.now() - elapsedSeconds * 1000;
+    const interval = setInterval(() => {
+      setElapsedSeconds(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [taskState]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    setProgress((current) => [...current, event].slice(-12));
+  const appendMessage = useCallback((role, text, state = null) => {
+    const trimmed = String(text || "").trim();
+    if (!trimmed) return;
+    const dedupeKey = `${role}:${state || ""}:${trimmed}`;
+    if (lastMessageRef.current === dedupeKey) return;
+    lastMessageRef.current = dedupeKey;
+    setMessages((current) => [
+      ...current,
+      {
+        id: `${Date.now()}-${current.length}`,
+        role,
+        text: trimmed,
+        state,
+        ts: new Date().toISOString(),
+      },
+    ]);
+  }, []);
 
-    if (event.state === "waiting_for_approval") {
-      const nextApproval = approvalFromEvent(event);
-      setApproval(nextApproval);
-      const selectedSite = flowRef.current === "demo" ? "demo" : "real";
-      setFlowMismatch(Boolean(nextApproval?.site_kind && nextApproval.site_kind !== selectedSite));
-      const fields = fieldsWithKeys(nextApproval, {});
-      const readback =
-        resolvedLang(lang) === "hi"
-          ? nextApproval?.read_back_hi || text
-          : nextApproval?.read_back_en || text;
-      const values = fields
-        .map((field) => `${field.label_en || field.label_hi}: ${field.value}`)
-        .join(". ");
-      const key = eventKey(event);
-      if (key && !spokenKeys.current.has(key)) {
-        spokenKeys.current.add(key);
-        speakRef.current(`${readback} ${values}`, { lang, key });
-      }
-    } else {
-      setApproval(null);
-      const key = eventKey(event);
-      if (text && key && !spokenKeys.current.has(key)) {
-        spokenKeys.current.add(key);
-        speakRef.current(text, { lang, key });
-      }
-    }
+  const maybeSpeak = useCallback((text, opts) => {
+    if (!autoSpeakRef.current) return;
+    speakRef.current(text, opts);
+  }, []);
 
-    const nextResult = resultFromEvent(event);
-    if (nextResult) {
-      setResult(nextResult);
-      setBusy(false);
-      inFlight.current = false;
+  const refreshHistory = useCallback(async () => {
+    try {
+      const payload = await api.listTasks(25);
+      if (Array.isArray(payload?.tasks)) setHistory(payload.tasks);
+    } catch {
+      /* older backends or offline — ignore silently */
     }
   }, []);
+
+  const applyEvent = useCallback(
+    (event) => {
+      if (!event || (taskIdRef.current && event.task_id && event.task_id !== taskIdRef.current)) {
+        return;
+      }
+      const lang = languageRef.current;
+      setLastEvent(event);
+      setTaskState(event.state);
+      setConnection("live");
+      const text = eventMessage(event, lang);
+      if (text) {
+        setAssistantText(text);
+        if (
+          event.state === "needs_info" ||
+          event.state === "waiting_for_approval" ||
+          TERMINAL_STATES.has(event.state)
+        ) {
+          appendMessage("assistant", text, event.state);
+        }
+      }
+
+      const url = extractStreamingUrl(event.data);
+      if (url) setStreamingUrl(url);
+      if (typeof event.data?.action === "string" && event.data.action.trim()) {
+        setLiveBrowserAction(event.data.action.trim());
+      }
+
+      setProgress((current) => {
+        const key = eventKey(event);
+        if (current.some((item) => eventKey(item) === key)) return current;
+        return [...current, event].slice(-24);
+      });
+
+      if (event.state === "waiting_for_approval") {
+        const nextApproval = approvalFromEvent(event);
+        setApproval(nextApproval);
+        const selectedSite = flowRef.current === "demo" ? "demo" : "real";
+        setFlowMismatch(Boolean(nextApproval?.site_kind && nextApproval.site_kind !== selectedSite));
+        const fields = fieldsWithKeys(nextApproval, {});
+        const readback =
+          resolvedLang(lang) === "hi"
+            ? nextApproval?.read_back_hi || text
+            : nextApproval?.read_back_en || text;
+        const values = fields
+          .map((field) => `${field.label_en || field.label_hi}: ${field.value}`)
+          .join(". ");
+        const key = eventKey(event);
+        if (key && !spokenKeys.current.has(key)) {
+          spokenKeys.current.add(key);
+          maybeSpeak(`${readback} ${values}`, { lang, key });
+        }
+      } else {
+        setApproval(null);
+        const key = eventKey(event);
+        if (text && key && !spokenKeys.current.has(key)) {
+          spokenKeys.current.add(key);
+          maybeSpeak(text, { lang, key });
+        }
+      }
+
+      const nextResult = resultFromEvent(event);
+      if (nextResult) {
+        setResult(nextResult);
+        setBusy(false);
+        inFlight.current = false;
+        refreshHistory();
+      }
+    },
+    [appendMessage, maybeSpeak, refreshHistory],
+  );
 
   const updateTyped = useCallback((value) => {
     const text = String(value ?? "");
@@ -180,7 +308,7 @@ export function useAssistant() {
       voiceDraftTextRef.current = text;
       voiceDraftPendingRef.current = true;
       setVoiceDraftPending(true);
-      speakRef.current(text, {
+      maybeSpeak(text, {
         lang: languageRef.current,
         key: `voice-review:${Date.now()}`,
       });
@@ -201,14 +329,21 @@ export function useAssistant() {
         } catch {
           setFlows([]);
         }
+        try {
+          setRuntimeStatus(await api.status());
+        } catch {
+          setRuntimeStatus(null);
+        }
+        refreshHistory();
       }
       return ok;
     } catch {
       setHealth(null);
+      setRuntimeStatus(null);
       setConnection("unavailable");
       return false;
     }
-  }, []);
+  }, [refreshHistory]);
 
   useEffect(() => {
     refreshHealth();
@@ -238,26 +373,12 @@ export function useAssistant() {
         const snapshot = await api.getTask(taskIdRef.current);
         setTask(snapshot);
         setTaskState(snapshot.state);
-        if (TERMINAL_STATES.has(snapshot.state)) {
-          setResult({
-            state: snapshot.state,
-            evidence: snapshot.evidence || null,
-            summary_en: snapshot.error || snapshot.state,
-            summary_hi: snapshot.error_hi || snapshot.error || snapshot.state,
-            reason: snapshot.reason || null,
-            needs_human_kind: snapshot.needs_human_kind || null,
-            human_action_url: snapshot.human_action_url || null,
-            flow_id: snapshot.flow_id || null,
-            schemes: Array.isArray(snapshot.schemes) ? snapshot.schemes : [],
-            web_answer: snapshot.web_answer || null,
-            web_sources: Array.isArray(snapshot.web_sources)
-              ? snapshot.web_sources
-              : [],
-            selected_site: snapshot.selected_site || null,
-            offer_demo:
-              snapshot.flow_id === "myscheme_discovery" &&
-              ["could_not_finish", "outcome_unknown"].includes(snapshot.state),
-          });
+        const snapResult = resultFromSnapshot(snapshot);
+        if (snapResult) {
+          setResult(snapResult);
+          setBusy(false);
+          inFlight.current = false;
+          refreshHistory();
         }
       } catch {
         /* snapshot recovery failed; banner already visible */
@@ -307,9 +428,7 @@ export function useAssistant() {
         flow_id: response.flow_id || null,
         schemes: Array.isArray(response.schemes) ? response.schemes : [],
         web_answer: response.web_answer || null,
-        web_sources: Array.isArray(response.web_sources)
-          ? response.web_sources
-          : [],
+        web_sources: Array.isArray(response.web_sources) ? response.web_sources : [],
         selected_site: response.selected_site || null,
         offer_demo: response.offer_demo === true,
         note: response.note_key || null,
@@ -317,6 +436,7 @@ export function useAssistant() {
       setApproval(null);
       setBusy(false);
       inFlight.current = false;
+      refreshHistory();
     } catch {
       setToast({
         kind: "error",
@@ -326,7 +446,7 @@ export function useAssistant() {
             : "The stop request could not be sent.",
       });
     }
-  }, []);
+  }, [refreshHistory]);
 
   stopTaskRef.current = stopTask;
 
@@ -345,6 +465,7 @@ export function useAssistant() {
         if (answering.current) return;
         answering.current = true;
         setTaskState("planning");
+        appendMessage("user", text);
         try {
           await api.answer(taskIdRef.current, text);
           setUserUtterance(text);
@@ -370,6 +491,17 @@ export function useAssistant() {
       setUserUtterance(text);
       setAssistantText("");
       setTranscript("");
+      setElapsedSeconds(0);
+      lastMessageRef.current = "";
+      setMessages([
+        {
+          id: `${Date.now()}-0`,
+          role: "user",
+          text,
+          state: null,
+          ts: new Date().toISOString(),
+        },
+      ]);
       spokenKeys.current = new Set();
       voice.stopSpeech();
 
@@ -387,6 +519,7 @@ export function useAssistant() {
         setTask(snapshot);
         setTaskState(snapshot.state);
         updateTyped("");
+        refreshHistory();
       } catch (error) {
         setBusy(false);
         inFlight.current = false;
@@ -396,9 +529,57 @@ export function useAssistant() {
         setToast({ kind: "error", messageKey: "backendDown" });
       }
     },
-    [language, stopTask, typed, updateTyped, voice],
+    [appendMessage, language, refreshHistory, stopTask, typed, updateTyped, voice],
   );
   startTaskRef.current = startTask;
+
+  const selectHistoryTask = useCallback(async (selectedId) => {
+    if (!selectedId) return;
+    try {
+      const snapshot = await api.getTask(selectedId);
+      setTaskId(snapshot.task_id);
+      setTask(snapshot);
+      setTaskState(snapshot.state);
+      setFlow(snapshot.requested_flow || flowRef.current);
+      setUserUtterance(snapshot.text || "");
+      setApproval(null);
+      setProgress([]);
+      setStreamingUrl(null);
+      setLiveBrowserAction(null);
+      setElapsedSeconds(0);
+      const snapResult = resultFromSnapshot(snapshot);
+      setResult(snapResult);
+      setBusy(isActiveTask(snapshot.state));
+      inFlight.current = false;
+      setMessages(
+        snapshot.text
+          ? [
+              {
+                id: `${Date.now()}-h0`,
+                role: "user",
+                text: snapshot.text,
+                state: null,
+                ts: new Date().toISOString(),
+              },
+            ]
+          : [],
+      );
+      if (snapshot.clarifying_question_en || snapshot.clarifying_question_hi) {
+        const q =
+          resolvedLang(languageRef.current) === "hi"
+            ? snapshot.clarifying_question_hi || snapshot.clarifying_question_en
+            : snapshot.clarifying_question_en || snapshot.clarifying_question_hi;
+        setAssistantText(q);
+      } else {
+        setAssistantText("");
+      }
+    } catch {
+      setToast({
+        kind: "error",
+        text: "Could not load that task from the backend.",
+      });
+    }
+  }, []);
 
   const approve = useCallback(
     async (edits = null) => {
@@ -443,6 +624,7 @@ export function useAssistant() {
       setTask(snapshot);
       setTaskState(snapshot.state);
       setApproval(null);
+      refreshHistory();
     } catch {
       setToast({ kind: "error", messageKey: "backendDown" });
     } finally {
@@ -450,13 +632,14 @@ export function useAssistant() {
       setBusy(false);
       inFlight.current = false;
     }
-  }, [taskId]);
+  }, [refreshHistory, taskId]);
 
   const newConversation = useCallback(() => {
     voice.stopListening();
     voice.stopSpeech();
     inFlight.current = false;
     approvalLock.current = null;
+    lastMessageRef.current = "";
     spokenKeys.current = new Set();
     setTaskId(null);
     setTask(null);
@@ -469,7 +652,9 @@ export function useAssistant() {
     setBusy(false);
     setUserUtterance("");
     setAssistantText("");
+    setMessages([]);
     setTranscript("");
+    setElapsedSeconds(0);
     updateTyped("");
     voiceDraftPendingRef.current = false;
     voiceDraftTextRef.current = "";
@@ -496,7 +681,7 @@ export function useAssistant() {
 
   const replay = useCallback(() => {
     if (!assistantText) return;
-    voice.speak(assistantText, { lang: language, key: `replay:${assistantText}` });
+    voice.speak(assistantText, { lang: language, key: `replay:${Date.now()}` });
   }, [assistantText, language, voice]);
 
   return {
@@ -504,11 +689,14 @@ export function useAssistant() {
     setLanguage,
     flow,
     setFlow,
+    autoSpeak,
+    setAutoSpeak,
     typed,
     setTyped,
     transcript,
     userUtterance,
     assistantText,
+    messages,
     taskId,
     task,
     taskState,
@@ -520,22 +708,27 @@ export function useAssistant() {
     busy,
     approvalBusy,
     connection,
+    runtimeStatus,
     toast,
     setToast,
     health,
     flows,
+    history,
     flowMismatch,
     voiceError,
     voiceDraftPending,
     lastEvent,
+    elapsedSeconds,
     voice,
     orbState,
     startTask,
+    selectHistoryTask,
     approve,
     cancelApproval,
     stopTask,
     newConversation,
     refreshHealth,
+    refreshHistory,
     replay,
   };
 }

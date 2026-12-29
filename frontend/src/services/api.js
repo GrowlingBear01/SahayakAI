@@ -70,8 +70,16 @@ export const api = {
     return request("/health");
   },
 
+  status() {
+    return request("/status");
+  },
+
   flows() {
     return request("/flows");
+  },
+
+  listTasks(limit = 25) {
+    return request(`/tasks?limit=${encodeURIComponent(limit)}`);
   },
 
   createTask(text, lang, flow = "auto") {
@@ -107,6 +115,46 @@ export const api = {
   stop(taskId) {
     return request(`/tasks/${encodeURIComponent(taskId)}/stop`, {
       method: "POST",
+    });
+  },
+
+  webSearch(query, maxResults = 6) {
+    return request("/web/search", {
+      method: "POST",
+      body: { query, max_results: maxResults },
+      timeoutMs: 25000,
+    });
+  },
+
+  webRead(url, question = null) {
+    return request("/web/read", {
+      method: "POST",
+      body: { url, question: question || null },
+      timeoutMs: 25000,
+    });
+  },
+
+  assist(text, lang = "auto") {
+    return request("/assist", {
+      method: "POST",
+      body: { text, lang },
+      timeoutMs: 30000,
+    });
+  },
+
+  scanForm(url) {
+    return request("/forms/scan", {
+      method: "POST",
+      body: { url },
+      timeoutMs: 35000,
+    });
+  },
+
+  fillForm(url, values) {
+    return request("/forms/fill", {
+      method: "POST",
+      body: { url, values },
+      timeoutMs: 120000,
     });
   },
 };

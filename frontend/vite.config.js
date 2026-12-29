@@ -9,8 +9,13 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/health": { target: backend, changeOrigin: true },
+      "/status": { target: backend, changeOrigin: true },
       "/flows": { target: backend, changeOrigin: true },
       "/tasks": { target: backend, changeOrigin: true },
+      "/web": { target: backend, changeOrigin: true },
+      "/assist": { target: backend, changeOrigin: true },
+      "/tts": { target: backend, changeOrigin: true },
+      "/forms": { target: backend, changeOrigin: true },
     },
   },
   test: {

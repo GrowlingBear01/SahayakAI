@@ -1,8 +1,13 @@
 import json
+import os
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response, StreamingResponse
 
+from pydantic import BaseModel, Field
+
+from .config import settings
 from .flow_loader import load_flows
 from .orchestrator import orchestrator
 from .schemas import (
@@ -12,14 +17,78 @@ from .schemas import (
     FlowType,
     TaskState,
 )
+from .form_scanner import fill_form_with_tinyfish, scan_form_fields
+from .tts import TTSError, synthesize_speech
+from .universal_assist import handle_universal_assist
+from .universal_web import UniversalWebError, read_public_page, search_public_web
+
+
+class FormScanRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=2000)
+
+
+class FormFillRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=2000)
+    values: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
+
+
+class WebSearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=300)
+    max_results: int = Field(default=6, ge=1, le=10)
+
+
+class WebReadRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=2000)
+    question: str | None = Field(default=None, max_length=500)
+
+
+class AssistRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+    lang: str = Field(default="auto", max_length=16)
+
+
+class TTSRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=1200)
+    voice: str | None = Field(default=None, max_length=40)
 
 
 app = FastAPI(title="SahayakAI")
+
+_cors_raw = os.getenv(
+    "CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
+)
+_cors_origins = [origin.strip() for origin in _cors_raw.split(",") if origin.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type"],
+)
 
 
 @app.get("/health")
 async def health() -> dict[str, bool]:
     return {"ok": True}
+
+
+@app.get("/status")
+async def status() -> dict[str, object]:
+    flows = load_flows()
+    return {
+        "ok": True,
+        "browser_agent": settings.browser_agent,
+        "llm_provider": settings.llm_provider or "unconfigured",
+        "llm_configured": bool(settings.llm_api_key),
+        "mock_site_configured": bool(settings.mock_site_base_url),
+        "flow_count": len(flows),
+        "persistence": "sqlite" if os.getenv("TASK_DB_PATH") else "memory",
+    }
+
+
+@app.get("/tasks")
+async def list_tasks(limit: int = Query(default=25, ge=1, le=100)):
+    return {"tasks": orchestrator.store.list_recent(limit=limit)}
 
 
 @app.post("/tasks")
@@ -183,3 +252,54 @@ async def get_flows():
         {"id": flow.id, "title_en": flow.title_en, "title_hi": flow.title_hi}
         for flow in load_flows().values()
     ]
+
+
+@app.post("/web/search")
+async def web_search(request: WebSearchRequest):
+    try:
+        results = await search_public_web(request.query, max_results=request.max_results)
+    except UniversalWebError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return {"query": request.query, "results": results}
+
+
+@app.post("/web/read")
+async def web_read(request: WebReadRequest):
+    try:
+        page = await read_public_page(request.url, question=request.question)
+    except UniversalWebError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return page
+
+
+@app.post("/assist")
+async def assist(request: AssistRequest):
+    try:
+        return await handle_universal_assist(request.text, language=request.lang)
+    except UniversalWebError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@app.post("/tts")
+async def tts(request: TTSRequest):
+    try:
+        wav_bytes = await synthesize_speech(request.text, voice=request.voice)
+    except TTSError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    return Response(content=wav_bytes, media_type="audio/wav")
+
+
+@app.post("/forms/scan")
+async def forms_scan(request: FormScanRequest):
+    try:
+        return await scan_form_fields(request.url)
+    except UniversalWebError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@app.post("/forms/fill")
+async def forms_fill(request: FormFillRequest):
+    try:
+        return await fill_form_with_tinyfish(request.url, request.values)
+    except UniversalWebError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
