@@ -23,7 +23,7 @@ services:
       - key: TASK_DB_PATH
         value: /tmp/sahayakai_tasks.db
       - key: CORS_ORIGINS
-        value: https://sahayakai-frontend.onrender.com
+        value: https://sahayakai-frontend-ev6v.onrender.com
       - key: LLM_API_KEY
         sync: false
       - key: TINYFISH_API_KEY
