@@ -56,6 +56,20 @@ export default function App() {
     }
   }, [theme]);
 
+  // Automatically wake up the Render backend when the site opens
+  useEffect(() => {
+    assistant.refreshHealth?.();
+  }, []);
+
+  // Retry every 4 seconds while the backend is still spinning up
+  useEffect(() => {
+    if (connection !== "unavailable") return;
+    const timer = setInterval(() => {
+      assistant.refreshHealth?.();
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [connection, assistant.refreshHealth]);
+
   const webEventData =
     assistant.lastEvent?.task_id === assistant.taskId
       ? assistant.lastEvent.data || {}
@@ -398,8 +412,12 @@ export default function App() {
         )}
         {voice.speaking && <button className="btn btn-secondary" onClick={voice.stopSpeech}>{t("interrupt", language)}</button>}
         {connection === "unavailable" ? (
-          <div className="banner banner-error" role="alert">
-            <span>{t("backendDown", language)}</span>
+          <div className="banner banner-info" role="status">
+            <span>
+              {hi
+                ? "सर्वर शुरू हो रहा है (पहली बार 30–60 सेकंड लग सकते हैं)…"
+                : "Waking up server (takes 30–60s on first load)…"}
+            </span>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
